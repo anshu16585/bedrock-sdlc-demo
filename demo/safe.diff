@@ -1,0 +1,17 @@
+diff --git a/app/src/lookup.py b/app/src/lookup.py
+new file mode 100644
+index 0000000..5d5280a
+--- /dev/null
++++ b/app/src/lookup.py
+@@ -0,0 +1,11 @@
++"""Look up an order by customer email."""
++import sqlite3
++
++
++def find_orders(db_path, email):
++    connection = sqlite3.connect(db_path)
++    try:
++        rows = connection.execute("SELECT id, total FROM orders WHERE email = ?", (email,))
++        return rows.fetchall()
++    finally:
++        connection.close()

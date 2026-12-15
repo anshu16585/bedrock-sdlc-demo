@@ -1,0 +1,8 @@
+[
+  {"diff": "demo/risky.diff", "expect": "SEC-INJECTION"},
+  {"diff": "evals/shell.diff", "expect": "SEC-INJECTION"},
+  {"diff": "evals/authz.diff", "expect": "SEC-AUTHZ"},
+  {"diff": "demo/safe.diff", "expect": null},
+  {"diff": "evals/authz_ok.diff", "expect": null},
+  {"diff": "evals/discount_ok.diff", "expect": null}
+]

@@ -1,0 +1,11 @@
+{
+  "min_confidence": 80,
+  "max_diff_chars": 60000,
+  "rules": {
+    "SEC-INJECTION": {"blocking": true, "description": "Untrusted input reaches SQL, a shell, eval or a file path without parameterisation or validation"},
+    "SEC-SECRET": {"blocking": true, "description": "A credential, key or token is hard-coded or logged"},
+    "SEC-AUTHZ": {"blocking": true, "description": "An authentication or authorisation check is removed, skipped or missing on a sensitive action"},
+    "REL-ERRORS": {"blocking": false, "description": "Errors are swallowed, or a failure leaves inconsistent state"},
+    "QUAL-TESTS": {"blocking": false, "description": "Behaviour changed without a matching test"}
+  }
+}

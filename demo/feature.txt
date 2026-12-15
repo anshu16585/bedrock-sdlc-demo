@@ -1,0 +1,3 @@
+Let customers export their orders as CSV
+
+Support staff get several requests a week for order history. Customers should be able to download it themselves.

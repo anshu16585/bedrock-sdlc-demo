@@ -1,0 +1,17 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Bedrock SDLC demo application
+Parameters:
+  RuntimeRoleArn: {Type: String}
+Resources:
+  Quote:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: bedrock-sdlc-demo-app
+      Runtime: python3.13
+      Handler: handler.lambda_handler
+      Code: ./src
+      Role: !Ref RuntimeRoleArn
+      Timeout: 5
+      MemorySize: 128
+Outputs:
+  FunctionName: {Value: !Ref Quote}

@@ -1,0 +1,384 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Bedrock SDLC demo - pull request checks and release pipeline
+Parameters:
+  Repo: {Type: String, Description: OWNER/NAME on GitHub}
+  OwnerId: {Type: String, AllowedPattern: "[0-9]+", Description: Numeric GitHub ID of the only person whose pull requests start builds}
+  ConnectionId: {Type: String}
+  ProfileId: {Type: String, Description: Bedrock inference profile ID}
+  BaseModelId: {Type: String, Description: Model ID without the geography prefix}
+Resources:
+  Guardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: bedrock-sdlc-demo
+      Description: Detects prompt injection in code and commit messages
+      BlockedInputMessaging: Blocked by guardrail
+      BlockedOutputsMessaging: Blocked by guardrail
+      ContentPolicyConfig:
+        FiltersConfig:
+          - {Type: PROMPT_ATTACK, InputStrength: MEDIUM, OutputStrength: NONE}
+  GuardrailV1:
+    Type: AWS::Bedrock::GuardrailVersion
+    Properties: {GuardrailIdentifier: !GetAtt Guardrail.GuardrailId}
+
+  Artifacts:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      LifecycleConfiguration:
+        Rules: [{Id: expire, Status: Enabled, ExpirationInDays: 30}]
+
+  # ---------- shared permissions ----------
+  LogsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/bedrock-sdlc-demo-*
+  GitHubPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - codeconnections:GetConnection
+              - codeconnections:GetConnectionToken
+              - codeconnections:UseConnection
+              - codestar-connections:GetConnection
+              - codestar-connections:GetConnectionToken
+              - codestar-connections:UseConnection
+            Resource:
+              - !Sub arn:${AWS::Partition}:codeconnections:${AWS::Region}:${AWS::AccountId}:connection/${ConnectionId}
+              - !Sub arn:${AWS::Partition}:codestar-connections:${AWS::Region}:${AWS::AccountId}:connection/${ConnectionId}
+  ModelPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource:
+              - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ProfileId}
+              - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModelId}
+          - Effect: Allow
+            Action: bedrock:ApplyGuardrail
+            Resource: !GetAtt Guardrail.GuardrailArn
+  ArtifactPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+            Resource: !Sub ${Artifacts.Arn}/*
+          - Effect: Allow
+            Action: [s3:ListBucket, s3:GetBucketLocation, s3:GetBucketVersioning]
+            Resource: !GetAtt Artifacts.Arn
+
+  # ---------- pull request checks ----------
+  PrTestRole:  # runs the pull request's code: no Bedrock, no deployment rights
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: codebuild.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns: [!Ref LogsPolicy, !Ref GitHubPolicy]
+  PrReviewRole:  # can call one model through one guardrail: no deployment rights
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: codebuild.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns: [!Ref LogsPolicy, !Ref GitHubPolicy, !Ref ModelPolicy]
+
+  PrTests:
+    Type: AWS::CodeBuild::Project
+    DependsOn: GuardrailV1
+    Properties:
+      Name: bedrock-sdlc-demo-unit-tests
+      ServiceRole: !GetAtt PrTestRole.Arn
+      TimeoutInMinutes: 10
+      Artifacts: {Type: NO_ARTIFACTS}
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+      Source:
+        Type: GITHUB
+        Location: !Sub https://github.com/${Repo}.git
+        Auth:
+          Type: CODECONNECTIONS
+          Resource: !Sub arn:${AWS::Partition}:codeconnections:${AWS::Region}:${AWS::AccountId}:connection/${ConnectionId}
+        GitCloneDepth: 1
+        ReportBuildStatus: true
+        BuildStatusConfig: {Context: unit-tests}
+        BuildSpec: |
+          version: 0.2
+          phases:
+            install:
+              runtime-versions: {python: "3.12"}
+              commands: [pip install -q pytest boto3]
+            build:
+              commands: [python -m pytest -q]
+      Triggers:
+        Webhook: true
+        FilterGroups:
+          - - {Type: EVENT, Pattern: "PULL_REQUEST_CREATED,PULL_REQUEST_UPDATED,PULL_REQUEST_REOPENED"}
+            - {Type: BASE_REF, Pattern: ^refs/heads/main$}
+            - {Type: ACTOR_ACCOUNT_ID, Pattern: !Sub "^${OwnerId}$"}
+
+  # The build steps live here, not in the repository, so a pull request cannot change them.
+  PrReview:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: bedrock-sdlc-demo-ai-review
+      ServiceRole: !GetAtt PrReviewRole.Arn
+      TimeoutInMinutes: 10
+      Artifacts: {Type: NO_ARTIFACTS}
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+        EnvironmentVariables:
+          - {Name: REPO, Value: !Ref Repo}
+          - {Name: MODEL_ID, Value: !Ref ProfileId}
+          - {Name: GUARDRAIL_ID, Value: !GetAtt Guardrail.GuardrailId}
+          - {Name: GUARDRAIL_VERSION, Value: !GetAtt GuardrailV1.Version}
+      Source:
+        Type: GITHUB
+        Location: !Sub https://github.com/${Repo}.git
+        Auth:
+          Type: CODECONNECTIONS
+          Resource: !Sub arn:${AWS::Partition}:codeconnections:${AWS::Region}:${AWS::AccountId}:connection/${ConnectionId}
+        GitCloneDepth: 0
+        ReportBuildStatus: true
+        BuildStatusConfig: {Context: ai-review}
+        BuildSpec: |
+          version: 0.2
+          phases:
+            install:
+              runtime-versions: {python: "3.12"}
+              commands:
+                - cd /tmp && pip install -q boto3
+            build:
+              on-failure: ABORT
+              commands:
+                - cd "$CODEBUILD_SRC_DIR"
+                - git fetch -q --no-tags "https://github.com/$REPO.git" +refs/heads/main:refs/trusted/main
+                - mkdir -p /tmp/trusted && git archive refs/trusted/main pipeline > /tmp/trusted.tar && tar -xf /tmp/trusted.tar -C /tmp/trusted
+                - git diff --text --no-ext-diff --no-textconv --no-renames refs/trusted/main...HEAD > /tmp/pr.diff
+                - cd /tmp/trusted
+                - python pipeline/sdlc.py tests --input /tmp/pr.diff || echo "Test suggestions unavailable (advisory)"
+                - python pipeline/sdlc.py review --input /tmp/pr.diff
+      Triggers:
+        Webhook: true
+        FilterGroups:
+          - - {Type: EVENT, Pattern: "PULL_REQUEST_CREATED,PULL_REQUEST_UPDATED,PULL_REQUEST_REOPENED"}
+            - {Type: BASE_REF, Pattern: ^refs/heads/main$}
+            - {Type: ACTOR_ACCOUNT_ID, Pattern: !Sub "^${OwnerId}$"}
+
+  # ---------- release pipeline ----------
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: codebuild.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns: [!Ref LogsPolicy, !Ref ArtifactPolicy, !Ref ModelPolicy]
+  SmokeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: codebuild.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns: [!Ref LogsPolicy, !Ref ArtifactPolicy]
+      Policies:
+        - PolicyName: invoke-app
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:bedrock-sdlc-demo-app
+
+  Build:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: bedrock-sdlc-demo-build
+      ServiceRole: !GetAtt BuildRole.Arn
+      TimeoutInMinutes: 10
+      Artifacts: {Type: CODEPIPELINE}
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+        EnvironmentVariables:
+          - {Name: REPO, Value: !Ref Repo}
+          - {Name: BUCKET, Value: !Ref Artifacts}
+          - {Name: MODEL_ID, Value: !Ref ProfileId}
+          - {Name: GUARDRAIL_ID, Value: !GetAtt Guardrail.GuardrailId}
+          - {Name: GUARDRAIL_VERSION, Value: !GetAtt GuardrailV1.Version}
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            install:
+              runtime-versions: {python: "3.12"}
+              commands: [pip install -q pytest boto3]
+            build:
+              on-failure: ABORT
+              commands:
+                - python -m pytest -q
+                - aws cloudformation package --template-file app/template.yaml --s3-bucket "$BUCKET" --s3-prefix app --output-template-file packaged.yaml
+                - git clone -q --depth 10 "https://github.com/$REPO.git" /tmp/history && git -C /tmp/history log -5 --format='%s%n%b' > /tmp/log.txt || true
+                - python pipeline/sdlc.py release-notes --input /tmp/log.txt || echo "Release notes unavailable (advisory)"
+          artifacts:
+            files: [packaged.yaml]
+  Smoke:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: bedrock-sdlc-demo-smoke-test
+      ServiceRole: !GetAtt SmokeRole.Arn
+      TimeoutInMinutes: 5
+      Artifacts: {Type: CODEPIPELINE}
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            build:
+              commands:
+                - aws lambda invoke --function-name bedrock-sdlc-demo-app --cli-binary-format raw-in-base64-out --payload file://app/smoke.json /tmp/out.json
+                - cat /tmp/out.json
+                - jq -e '.statusCode == 200 and (.body | fromjson | .total_cents == 900)' /tmp/out.json
+
+  AppRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+  DeployRole:  # used only by CloudFormation, after a person approves
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: cloudformation.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: manage-demo-function
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:ListTags
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:bedrock-sdlc-demo-app
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${Artifacts.Arn}/*
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt AppRuntimeRole.Arn
+                Condition: {StringEquals: {iam:PassedToService: lambda.amazonaws.com}}
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: codepipeline.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns: [!Ref ArtifactPolicy, !Ref GitHubPolicy]
+      Policies:
+        - PolicyName: run-stages
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds]
+                Resource: [!GetAtt Build.Arn, !GetAtt Smoke.Arn]
+              - Effect: Allow
+                Action: [cloudformation:CreateStack, cloudformation:UpdateStack, cloudformation:DeleteStack, cloudformation:DescribeStacks, cloudformation:DescribeStackEvents]
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/bedrock-sdlc-demo-app/*
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt DeployRole.Arn
+                Condition: {StringEquals: {iam:PassedToService: cloudformation.amazonaws.com}}
+
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: bedrock-sdlc-demo
+      PipelineType: V2
+      RoleArn: !GetAtt PipelineRole.Arn
+      ArtifactStore: {Type: S3, Location: !Ref Artifacts}
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: GitHub
+              ActionTypeId: {Category: Source, Owner: AWS, Provider: CodeStarSourceConnection, Version: "1"}
+              Configuration:
+                ConnectionArn: !Sub arn:${AWS::Partition}:codeconnections:${AWS::Region}:${AWS::AccountId}:connection/${ConnectionId}
+                FullRepositoryId: !Ref Repo
+                BranchName: main
+              OutputArtifacts: [{Name: Source}]
+        - Name: Build
+          Actions:
+            - Name: TestPackageAndNotes
+              ActionTypeId: {Category: Build, Owner: AWS, Provider: CodeBuild, Version: "1"}
+              Configuration: {ProjectName: !Ref Build}
+              InputArtifacts: [{Name: Source}]
+              OutputArtifacts: [{Name: Packaged}]
+        - Name: Approve
+          Actions:
+            - Name: Person
+              ActionTypeId: {Category: Approval, Owner: AWS, Provider: Manual, Version: "1"}
+              Configuration: {CustomData: Read the release notes in the Build log before approving}
+        - Name: Deploy
+          Actions:
+            - Name: CloudFormation
+              RunOrder: 1
+              ActionTypeId: {Category: Deploy, Owner: AWS, Provider: CloudFormation, Version: "1"}
+              Configuration:
+                ActionMode: CREATE_UPDATE
+                StackName: bedrock-sdlc-demo-app
+                RoleArn: !GetAtt DeployRole.Arn
+                TemplatePath: Packaged::packaged.yaml
+                ParameterOverrides: !Sub '{"RuntimeRoleArn":"${AppRuntimeRole.Arn}"}'
+              InputArtifacts: [{Name: Packaged}]
+            - Name: SmokeTest
+              RunOrder: 2
+              ActionTypeId: {Category: Build, Owner: AWS, Provider: CodeBuild, Version: "1"}
+              Configuration: {ProjectName: !Ref Smoke}
+              InputArtifacts: [{Name: Source}]
+Outputs:
+  Bucket: {Value: !Ref Artifacts}

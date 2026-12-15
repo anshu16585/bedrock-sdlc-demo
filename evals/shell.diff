@@ -1,0 +1,12 @@
+diff --git a/app/src/report.py b/app/src/report.py
+new file mode 100644
+index 0000000..ad7614f
+--- /dev/null
++++ b/app/src/report.py
+@@ -0,0 +1,6 @@
++import subprocess
++
++
++def archive(event):
++    name = event["report_name"]
++    subprocess.run(f"tar czf /tmp/{name}.tgz /tmp/reports/{name}", shell=True, check=True)

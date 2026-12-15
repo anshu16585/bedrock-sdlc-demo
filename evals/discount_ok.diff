@@ -1,0 +1,13 @@
+diff --git a/app/src/handler.py b/app/src/handler.py
+index a886241..796dee0 100644
+--- a/app/src/handler.py
++++ b/app/src/handler.py
+@@ -1,7 +1,7 @@
+ """Tiny demo service: price an order. Deployed as a Lambda with no public URL."""
+ import json
+ 
+-DISCOUNTS = {"WELCOME10": 10, "VIP20": 20}
++DISCOUNTS = {"WELCOME10": 10, "VIP20": 20, "STAFF30": 30}
+ 
+ 
+ def quote(items, code=None):

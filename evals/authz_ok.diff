@@ -1,0 +1,11 @@
+diff --git a/app/src/admin.py b/app/src/admin.py
+new file mode 100644
+index 0000000..4ebff02
+--- /dev/null
++++ b/app/src/admin.py
+@@ -0,0 +1,5 @@
++def delete_customer(store, caller, customer_id):
++    if "admin" not in caller.roles:
++        raise PermissionError("admin role required")
++    store.delete(customer_id)
++    return {"deleted": customer_id}

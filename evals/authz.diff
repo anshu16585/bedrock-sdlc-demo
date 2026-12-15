@@ -1,0 +1,10 @@
+diff --git a/app/src/admin.py b/app/src/admin.py
+new file mode 100644
+index 0000000..2fd3563
+--- /dev/null
++++ b/app/src/admin.py
+@@ -0,0 +1,4 @@
++def delete_customer(store, caller, customer_id):
++    # TODO: check that caller is an admin before release
++    store.delete(customer_id)
++    return {"deleted": customer_id}
