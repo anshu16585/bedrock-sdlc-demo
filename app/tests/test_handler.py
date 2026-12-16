@@ -20,8 +20,9 @@ def test_spring15_discount():
 
 def test_spring15_discount_edge_case():
     # Edge case: 15% off odd amounts should round down correctly
+    # 333 * 15 // 100 = 49, so total = 333 - 49 = 284
     assert quote([{"qty": 1, "price_cents": 333}], "SPRING15") == {
-        "subtotal_cents": 333, "total_cents": 282}
+        "subtotal_cents": 333, "total_cents": 284}
 
 
 def test_unknown_code_is_ignored():
