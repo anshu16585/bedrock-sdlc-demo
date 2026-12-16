@@ -1,7 +1,7 @@
 """Tiny demo service: price an order. Deployed as a Lambda with no public URL."""
 import json
 
-DISCOUNTS = {"WELCOME10": 10, "VIP20": 20}
+DISCOUNTS = {"WELCOME10": 10, "VIP20": 20, "SPRING15": 15}
 
 
 def quote(items, code=None):

@@ -13,6 +13,17 @@ def test_discount():
         "subtotal_cents": 1000, "total_cents": 900}
 
 
+def test_spring15_discount():
+    assert quote([{"qty": 2, "price_cents": 500}], "SPRING15") == {
+        "subtotal_cents": 1000, "total_cents": 850}
+
+
+def test_spring15_discount_edge_case():
+    # Edge case: 15% off odd amounts should round down correctly
+    assert quote([{"qty": 1, "price_cents": 333}], "SPRING15") == {
+        "subtotal_cents": 333, "total_cents": 282}
+
+
 def test_unknown_code_is_ignored():
     assert quote([{"qty": 1, "price_cents": 999}], "NOPE")["total_cents"] == 999
 
